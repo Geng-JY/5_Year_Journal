@@ -6,48 +6,62 @@ from io import BytesIO
 
 # --- 1. 核心处理函数 ---
 def process_pdf_logic(pdf_template_path, excel_file, font_path):
-    # 读取 Excel
+    # 1. 读取 Excel 所有的语录到一个列表里
     try:
         df = pd.read_excel(excel_file)
-        if 'Pages' not in df.columns or 'Quotes' not in df.columns:
-            return None, "Excel 格式错误：请确保包含 'Pages' 和 'Quotes' 列。"
-        quotes_dict = dict(zip(df['Pages'], df['Quotes']))
+        if 'Quotes' not in df.columns:
+            return None, "Excel 格式错误：未找到 'Quotes' 列。"
+        
+        # 将语录按顺序转为列表
+        quotes_list = df['Quotes'].astype(str).tolist()
+        print(f"成功读取 {len(quotes_list)} 条语录。")
     except Exception as e:
         return None, f"读取 Excel 失败: {e}"
 
-    # 打开 PDF
+    # 2. 打开 PDF
     doc = fitz.open(pdf_template_path)
     my_font_name = "f1"
+    
+    # --- 关键：定义语录指针 (Pointer) ---
+    quote_ptr = 0  
 
-    for page_index, page in enumerate(doc):
-        if page_index not in quotes_dict:
+    for page in doc:
+        # 如果语录已经用完了，就停止处理剩下的页面
+        if quote_ptr >= len(quotes_list):
+            break
+
+        # 检查当前页是否有占位符
+        text_instances = page.search_for("#TEXT#")
+        
+        # 情况 A: 如果没有占位符，说明是空白页，直接跳过，quote_ptr 不增加
+        if not text_instances:
+            print(f"页面 {page.number} 是空白页，跳过。")
             continue
         
-        current_quote = str(quotes_dict[page_index])
+        # 情况 B: 找到了占位符，使用当前的语录，并让指针指向下一个语录
+        current_quote = quotes_list[quote_ptr]
+        
+        # --- 以下是正常的填充逻辑 ---
         p_width = page.rect.width
         p_height = page.rect.height
         page_center_x = p_width / 2
-        
         page.insert_font(fontname=my_font_name, fontfile=font_path)
-        text_instances = page.search_for("#TEXT#")
-        
+
         for inst in text_instances:
-            # 智能旋转判断
             inst_center_x = (inst.x0 + inst.x1) / 2
             applied_rotation = 270 if inst_center_x > page_center_x else 90
-
-            # 创建纵向长文本框
             new_rect = fitz.Rect(inst.x0 - 5, 10, inst.x1 + 5, p_height - 10)
 
-            # 替换内容
             page.draw_rect(inst, color=(1, 1, 1), fill=(1, 1, 1))
             page.insert_textbox(
                 new_rect, current_quote,
                 fontsize=8, fontname=my_font_name,
                 align=1, rotate=applied_rotation, color=(0, 0, 0)
             )
+        
+        # 这一页处理完了，指针才往后移一位
+        quote_ptr += 1
 
-    # 将处理后的 PDF 保存到内存流中，方便下载
     output_stream = BytesIO()
     doc.save(output_stream)
     doc.close()
